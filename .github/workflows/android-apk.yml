@@ -1,0 +1,48 @@
+name: Android APK Build
+
+on:
+  push:
+    paths:
+      - "ai-assistant-v16.zip"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify and extract project ZIP
+        run: |
+          test -f ai-assistant-v16.zip
+          unzip -t ai-assistant-v16.zip
+          mkdir -p project
+          unzip -q -o ai-assistant-v16.zip -d project
+          test -f project/ai-assistant2-main/app/build.gradle.kts
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: project/ai-assistant2-main
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-assistant-debug-apk
+          path: project/ai-assistant2-main/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
