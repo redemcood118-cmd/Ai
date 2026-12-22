@@ -25,6 +25,83 @@ jobs:
           unzip -q -o ai-assistant-v16.zip -d project
           test -f project/ai-assistant2-main/app/build.gradle.kts
 
+      - name: Fix Kotlin declaration order and add phone permission setup
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("project/ai-assistant2-main/app/src/main")
+          kt = root / "java/com/snehanshu/voiceassistant/MainActivity.kt"
+          s = kt.read_text()
+          old = '''        var jokes by remember { mutableStateOf(prefs.getBoolean("jokes", true)) }
+                  Switch2(Icons.Default.Face, Color(0xFF16B364), "हंसी-मज़ाक", "अदब मोड में बंद रहता है", jokes && !respect) { jokes = it; flag("jokes", it) }
+                  var respect by remember { mutableStateOf(prefs.getBoolean("respect", false)) }'''
+          new = '''        var jokes by remember { mutableStateOf(prefs.getBoolean("jokes", true)) }
+                  var respect by remember { mutableStateOf(prefs.getBoolean("respect", false)) }
+                  Switch2(Icons.Default.Face, Color(0xFF16B364), "हंसी-मज़ाक", "अदब मोड में बंद रहता है", jokes && !respect) { jokes = it; flag("jokes", it) }'''
+          if old not in s:
+              raise SystemExit("Expected MainActivity.kt lines were not found; refusing unsafe patch")
+          kt.write_text(s.replace(old, new, 1))
+
+          mf = root / "AndroidManifest.xml"
+          m = mf.read_text()
+          marker = '    <uses-permission android:name="android.permission.RECORD_AUDIO" />'
+          extra = marker + '''
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECEIVE_SMS" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />'''
+          if "android.permission.POST_NOTIFICATIONS" not in m:
+              if marker not in m: raise SystemExit("Manifest permission insertion point not found")
+              m = m.replace(marker, extra, 1)
+              mf.write_text(m)
+
+          setup = root / "java/com/snehanshu/voiceassistant/SetupActivity.kt"
+          q = setup.read_text()
+          if "import android.Manifest" not in q:
+              q = q.replace("package com.snehanshu.voiceassistant\n", "package com.snehanshu.voiceassistant\n\nimport android.Manifest\nimport android.os.Build\n", 1)
+          if "private fun notificationAccessOn()" not in q:
+              anchor = "    private fun batteryOk()"
+              fn = '''    private fun notificationAccessOn(): Boolean {
+                  val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+                  return enabled.split(':').any { ComponentName.unflattenFromString(it)?.packageName == packageName }
+              }
+
+              private fun requestPhonePermissions() {
+                  val requested = mutableListOf(
+                      Manifest.permission.RECORD_AUDIO,
+                      Manifest.permission.CAMERA,
+                      Manifest.permission.READ_CONTACTS,
+                      Manifest.permission.READ_SMS,
+                      Manifest.permission.RECEIVE_SMS,
+                      Manifest.permission.SEND_SMS,
+                      Manifest.permission.CALL_PHONE,
+                      Manifest.permission.READ_PHONE_STATE,
+                      Manifest.permission.ANSWER_PHONE_CALLS
+                  )
+                  if (Build.VERSION.SDK_INT >= 31) requested.add(Manifest.permission.BLUETOOTH_CONNECT)
+                  if (Build.VERSION.SDK_INT >= 33) requested.add(Manifest.permission.POST_NOTIFICATIONS)
+                  val missing = requested.distinct().filter {
+                      androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                  }
+                  if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 410)
+              }
+
+          '''
+              if anchor not in q: raise SystemExit("SetupActivity helper insertion point not found")
+              q = q.replace(anchor, fn + anchor, 1)
+          old_line = '                    val battery = remember(resumeTick) { batteryOk() }'
+          if old_line in q and 'Need("Notification access"' not in q:
+              q = q.replace(old_line, old_line + '''
+                              val notification = remember(resumeTick) { notificationAccessOn() }''', 1)
+              q = q.replace('                    Need("Background unlimited", battery) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app)) }',
+                  '                    Need("Background unlimited", battery) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app)) }\n                    Need("Notification access (auto-reply)", notification) { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) }\n                    Big("Grant phone permissions", true) { requestPhonePermissions() }', 1)
+              setup.write_text(q)
+          PY
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
